@@ -21,7 +21,6 @@ class Login
     private const STATE_TTL = 15 * MINUTE_IN_SECONDS;
 
     private ?string $logoutIdToken = null;
-    private bool $logoutFromAuth = false;
 
     public function __construct(
         private readonly OidcClient $client = new OidcClient(),
@@ -88,17 +87,21 @@ class Login
 
     public function onLogout(int $userId = 0): void
     {
-        if ($userId <= 0 || $this->linker->subjectOf($userId) === null) {
+        if ($userId <= 0) {
             return;
         }
-        $this->logoutFromAuth = true;
         $this->logoutIdToken = $this->tokens->idToken($userId);
         $this->tokens->forget($userId);
     }
 
+    /**
+     * Every sign-out also ends the session on the auth server, even for an
+     * account not linked (yet) to a club account: else the next visit to
+     * wp-login.php signs the browser straight back in.
+     */
     public function logoutRedirect(string $redirectTo): string
     {
-        if (!$this->logoutFromAuth || !Settings::isConfigured()) {
+        if (!Settings::isConfigured()) {
             return $redirectTo;
         }
 
