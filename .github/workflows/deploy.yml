@@ -1,0 +1,93 @@
+name: Deploy FTP
+
+# Same deployment as the API and the files service: build in CI, then rsync
+# the plugin to the server over SSH.
+#
+# Secrets: SSH_PRIVATE_KEY, SSH_SERVER, SSH_USER, SSH_KNOWN_HOSTS (optional,
+# ssh-keyscan -H <server>), FTP_SERVER_DIR: plugin directory on the server,
+# e.g. /home/<user>/www/wp-content/plugins/wolf-auth
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  web-deploy:
+    name: Web Deployment
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Configuration de la clé SSH
+        uses: webfactory/ssh-agent@v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+
+      - name: Ajouter HOST aux hôtes connus (Known Hosts)
+        env:
+          SSH_SERVER: ${{ secrets.SSH_SERVER }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          server="$(printf '%s' "$SSH_SERVER" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          if [ -n "$SSH_KNOWN_HOSTS" ]; then
+            # Pinned server key (ssh-keyscan -H <server>, checked once by hand)
+            echo "$SSH_KNOWN_HOSTS" >> ~/.ssh/known_hosts
+          else
+            echo "::warning::SSH_KNOWN_HOSTS secret missing, trusting the key presented by the server"
+            ssh-keyscan -H "$server" >> ~/.ssh/known_hosts
+          fi
+
+      - name: Configure PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          tools: composer
+
+      # firebase/php-jwt and the autoloader of inc/ (composer.lock)
+      - name: Composer dependencies
+        run: composer install --no-dev --optimize-autoloader --no-interaction
+
+      - name: Synchronization Files
+        env:
+          SSH_SERVER: ${{ secrets.SSH_SERVER }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          FTP_SERVER_DIR: ${{ secrets.FTP_SERVER_DIR }}
+        run: |
+          # Secrets pasted in GitHub often end with a newline or a space:
+          # trim them, and quote the destination (one argument whatever it holds)
+          trim() { printf '%s' "$1" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
+          user="$(trim "$SSH_USER")"; server="$(trim "$SSH_SERVER")"; dir="$(trim "$FTP_SERVER_DIR")"
+          dir="${dir%/}"
+          if [ -z "$user" ] || [ -z "$server" ] || [ -z "$dir" ]; then
+            echo "::error::SSH_USER, SSH_SERVER and FTP_SERVER_DIR secrets are required"
+            exit 1
+          fi
+          rsync -avz --checksum --no-perms --no-owner --no-group --delete \
+            --exclude='.git*' \
+            --exclude='/cache' \
+            --exclude='composer.lock' \
+            ./ "$user@$server:$dir/"
+
+      # The core plugin caches the services and entities of every Wolf plugin
+      # in wolf/cache/*.php and only rebuilds them when missing: clear them,
+      # or the server keeps running with the former definitions
+      - name: Clear the Wolf cache
+        env:
+          SSH_SERVER: ${{ secrets.SSH_SERVER }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          FTP_SERVER_DIR: ${{ secrets.FTP_SERVER_DIR }}
+        run: |
+          trim() { printf '%s' "$1" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
+          user="$(trim "$SSH_USER")"; server="$(trim "$SSH_SERVER")"; dir="$(trim "$FTP_SERVER_DIR")"
+          dir="${dir%/}"
+          cache="$(dirname "$dir")/wolf/cache"
+          result="$(ssh "$user@$server" "if [ -d '$cache' ]; then rm -f '$cache/'*.php && echo cleared; else echo missing; fi")"
+          if [ "$result" = "cleared" ]; then
+            echo "Wolf cache cleared"
+          else
+            echo "::warning::No Wolf cache directory on the server ($cache): clear it by hand"
+          fi

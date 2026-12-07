@@ -1,0 +1,22 @@
+{
+    "name": "wolf/auth",
+    "type": "project",
+    "description": "Sign in to WordPress with the club account (OpenID Connect).",
+    "require": {
+        "php": ">=8.2",
+        "firebase/php-jwt": "^6.10"
+    },
+    "autoload": {
+        "psr-4": {
+            "Wolf\\Auth\\": "inc/"
+        },
+        "files": [
+            "inc/functions.php"
+        ]
+    },
+    "authors": [
+        {
+            "name": "phabi1"
+        }
+    ]
+}
